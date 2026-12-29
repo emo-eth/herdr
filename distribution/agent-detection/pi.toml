@@ -1,7 +1,7 @@
 id = "pi"
-version = "2026.09.14.1"
+version = "2026.12.29.1"
 min_engine_version = 1
-updated_at = "2026-09-14T00:00:00Z"
+updated_at = "2026-12-29T00:00:00Z"
 aliases = ["herdr:pi"]
 
 [[rules]]
@@ -12,10 +12,40 @@ region = "whole_recent"
 visible_working = true
 contains = ["Working..."]
 
+# Every status (working, retry, compaction, branch summary, extension messages) sits in the editor's
+# top border. Narrow panes and scrolled drafts keep only the spinner. A tall draft pushes the border
+# far from the bottom, so this reads the whole screen.
 [[rules]]
 id = "working_border"
 state = "working"
 priority = 100
-region = "bottom_non_empty_lines(12)"
+region = "whole_recent"
 visible_working = true
-line_regex = ['^── [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Working ─+$']
+line_regex = ['^─{2,3} ?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?: .*)?─+$']
+
+# Older releases and custom editors draw the status on its own line. "Running..." is a user "!" command.
+[[rules]]
+id = "working_status_line"
+state = "working"
+priority = 100
+region = "whole_recent"
+visible_working = true
+line_regex = ['^ ?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] (?:Working\b|Retrying \(|Compacting context\.\.\.|Context overflow detected,|Auto-compacting\.\.\.|Summarizing branch\.\.\.|Running\.\.\.)']
+
+# Extensions can replace the status text, so directly above the editor any spinner line counts.
+[[rules]]
+id = "working_above_editor"
+state = "working"
+priority = 100
+region = "last_non_empty_above_prompt_box"
+visible_working = true
+line_regex = ['^ ?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] \S']
+
+# A loader panel ("Creating gist...") takes the editor's place between the two borders.
+[[rules]]
+id = "working_loader_panel"
+state = "working"
+priority = 100
+region = "prompt_box_body"
+visible_working = true
+line_regex = ['^ ?[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] \S']

@@ -428,6 +428,78 @@ fn devin_manifest_detects_idle_working_and_blocked_states() {
 }
 
 #[test]
+fn pi_manifest_reads_every_busy_status_as_working() {
+    // GRO-1127: bronco's saved screens, which differ only in the status line.
+    let rule = "─".repeat(20);
+    for status in [
+        "⠋ Working...",
+        "⠋ Working (escape to interrupt)",
+        "⠋ Retrying (1/3) in 2s... (escape to cancel)",
+        "⠋ Compacting context... (escape to cancel)",
+        "⠋ Auto-compacting... (escape to cancel)",
+        "⠋ Context overflow detected, Auto-compacting... (escape to cancel)",
+        "⠋ Summarizing branch... (escape to cancel)",
+        "⠋ Reading the plan",
+    ] {
+        let screen = format!(" {status}\n\n{rule}\n\n{rule}\n~/x\n");
+        let result = explain(Agent::Pi, &screen);
+        assert_eq!(result.state, AgentState::Working, "{screen}");
+        assert!(result.visible_working, "{screen}");
+    }
+
+    // The same statuses inside the editor's top border, above a draft taller than the footer area.
+    let draft = "draft\n".repeat(20);
+    for border in [
+        "── ⠇ Working ───────────────",
+        "── ⠧ Retrying (1/3) in 5s... (escape to cancel) ─────",
+        "── ⠼ Compacting context... (escape to cancel) ─────",
+        "── ⠼ Auto-compacting... (escape to cancel) ─────",
+        "── ⠼ Summarizing branch... (escape to cancel) ─────",
+        "── ⠼ Context overflow ────────",
+        "── ⠋ Reading the plan ───── ↑ 3 more ─────",
+        "── ⠋ ───── ↑ 3 more ──────────",
+        "───⠋──",
+    ] {
+        let screen = format!(" Earlier answer.\n\n{border}\n{draft}{rule}\n~/x\n");
+        let result = explain(Agent::Pi, &screen);
+        assert_eq!(result.state, AgentState::Working, "{screen}");
+    }
+
+    // A user "!" command runs in the transcript; a loader panel replaces the editor.
+    for screen in [
+        format!("{rule}\n $ sleep 6\n\n ⠼ Running... (escape to cancel)\n{rule}\n\n{rule}\n\n{rule}\n~/x\n"),
+        format!(" Earlier answer.\n\n{rule}\n\n ⠋ Creating gist...\n\n escape/ctrl+c cancel\n\n{rule}\n~/x\n"),
+    ] {
+        assert_eq!(explain(Agent::Pi, &screen).state, AgentState::Working, "{screen}");
+    }
+}
+
+#[test]
+fn pi_manifest_stays_idle_when_busy_words_are_only_transcript_text() {
+    let rule = "─".repeat(20);
+    for (above, top_border) in [
+        (
+            " Error: Retry failed after 1 attempts: Retry cancelled",
+            rule.as_str(),
+        ),
+        (" Error: Compaction cancelled", rule.as_str()),
+        (
+            " It shows Retrying (1/3) and then Compacting context...",
+            rule.as_str(),
+        ),
+        (" ⠋ Building\n\n The build passed.", rule.as_str()),
+        (" Earlier answer.", "───────── ↑ 18 more ─────────"),
+    ] {
+        let screen = format!("{above}\n\n{top_border}\ndraft\n{rule}\n~/x\n");
+        assert_eq!(
+            explain(Agent::Pi, &screen).state,
+            AgentState::Idle,
+            "{screen}"
+        );
+    }
+}
+
+#[test]
 fn muse_manifest_requires_complete_live_controls() {
     let working = explain(
         Agent::Muse,

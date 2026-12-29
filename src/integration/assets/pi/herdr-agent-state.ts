@@ -2,7 +2,7 @@
 // managed by herdr; reinstalling or updating the integration overwrites this file.
 // add custom hooks/plugins beside this file instead of editing it.
 // HERDR_INTEGRATION_ID=pi
-// HERDR_INTEGRATION_VERSION=9
+// HERDR_INTEGRATION_VERSION=10
 // @ts-nocheck
 
 import net from "node:net";
@@ -146,6 +146,8 @@ function sendState(state: AgentState, message?: string, seq = nextReportSeq()): 
   });
 }
 
+const maintenancePollMs = 250;
+
 let sendInFlight = false;
 let queuedState: QueuedState | undefined;
 
@@ -182,6 +184,8 @@ export default function (pi) {
   }
 
   let agentActive = false;
+  let maintenanceActive = false;
+  let maintenanceTimer: ReturnType<typeof setTimeout> | undefined;
   let blockedCount = 0;
   let blockedMessage: string | undefined;
   let lastState: AgentState | undefined;
@@ -192,7 +196,7 @@ export default function (pi) {
     if (blockedCount > 0) {
       return { state: "blocked" as const, message: blockedMessage };
     }
-    if (agentActive) {
+    if (agentActive || maintenanceActive) {
       return { state: "working" as const, message: undefined };
     }
     return { state: "idle" as const, message: undefined };
@@ -206,6 +210,24 @@ export default function (pi) {
     lastState = next.state;
     lastMessage = next.message;
     queueState(next.state, next.message);
+  }
+
+  function endMaintenance() {
+    clearTimeout(maintenanceTimer);
+    maintenanceTimer = undefined;
+    maintenanceActive = false;
+  }
+
+  // Compaction and branch summaries can run outside an agent run. Pi has no event for a
+  // failed or cancelled branch summary, so follow isIdle(), which covers both.
+  function trackMaintenance(ctx: any) {
+    endMaintenance();
+    if (ctx?.isIdle?.() === false) {
+      maintenanceActive = true;
+      maintenanceTimer = setTimeout(() => trackMaintenance(ctx), maintenancePollMs);
+      maintenanceTimer.unref?.();
+    }
+    publishState();
   }
 
   pi.events.on("herdr:blocked", (data) => {
@@ -246,9 +268,29 @@ export default function (pi) {
     }
     updateSessionRef(ctx);
     void reportSession();
+    endMaintenance();
     agentActive = true;
     publishState();
   });
+
+  pi.on("session_before_compact", (_event, ctx) => {
+    if (!rootSession || agentActive) {
+      return;
+    }
+    trackMaintenance(ctx);
+  });
+
+  pi.on("session_before_tree", (event, ctx) => {
+    // Without a summary, tree navigation is immediate.
+    const preparation = event?.preparation;
+    if (!rootSession || !preparation?.userWantsSummary || !preparation.entriesToSummarize?.length) {
+      return;
+    }
+    trackMaintenance(ctx);
+  });
+
+  // The context throws once its session is replaced.
+  pi.on("session_shutdown", endMaintenance);
 
   pi.on("agent_settled", (_event, ctx) => {
     if (!rootSession || ctx?.isIdle?.() !== true) {
