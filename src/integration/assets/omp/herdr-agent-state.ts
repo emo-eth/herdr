@@ -2,7 +2,7 @@
 // managed by herdr; reinstalling or updating the integration overwrites this file.
 // add custom hooks/plugins beside this file instead of editing it.
 // HERDR_INTEGRATION_ID=omp
-// HERDR_INTEGRATION_VERSION=10
+// HERDR_INTEGRATION_VERSION=11
 // @ts-nocheck
 
 import net from "node:net";
@@ -249,6 +249,7 @@ export default function (pi) {
 
   let agentActive = false;
   let retryHoldActive = false;
+  let compactionActive = false;
   let failureBlocked = false;
   let failureMessage: string | undefined;
   let blockedCount = 0;
@@ -257,6 +258,7 @@ export default function (pi) {
   let lastMessage: string | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let compactionTimer: ReturnType<typeof setTimeout> | undefined;
   let rootSession = false;
 
   function clearTimer(timer: ReturnType<typeof setTimeout> | undefined) {
@@ -285,7 +287,7 @@ export default function (pi) {
     if (failureBlocked) {
       return { state: "blocked" as const, message: failureMessage };
     }
-    if (agentActive || retryHoldActive) {
+    if (agentActive || retryHoldActive || compactionActive) {
       return { state: "working" as const, message: undefined };
     }
     return { state: "idle" as const, message: undefined };
@@ -327,6 +329,27 @@ export default function (pi) {
     retryTimer.unref?.();
   }
 
+  function clearCompaction() {
+    clearTimer(compactionTimer);
+    compactionTimer = undefined;
+    compactionActive = false;
+  }
+
+  // Another compaction method or the prompt that needed the compaction can follow the end event.
+  // Until that prompt's agent_start, only isIdle() shows that it is being prepared.
+  function settleCompaction(ctx: any) {
+    clearTimer(compactionTimer);
+    compactionTimer = setTimeout(() => {
+      if (!agentActive && ctx?.isIdle?.() === false) {
+        settleCompaction(ctx);
+        return;
+      }
+      clearCompaction();
+      publishState();
+    }, idleDebounceMs);
+    compactionTimer.unref?.();
+  }
+
   function activateRootSession(ctx: any, sessionStartSource = "startup"): boolean {
     if (ctx?.hasUI !== true) {
       return false;
@@ -340,6 +363,7 @@ export default function (pi) {
   function resetSessionState() {
     clearPendingTimers();
     clearFailureState();
+    clearCompaction();
     agentActive = false;
     blockedCount = 0;
     blockedMessage = undefined;
@@ -463,9 +487,27 @@ export default function (pi) {
     scheduleIdle();
   });
 
+  // Automatic compaction also runs between runs: on the idle timer and before a prompt.
+  // Do not listen for session_before_compact: any handler turns off OMP's background compaction.
+  pi.on("auto_compaction_start", (_event, ctx) => {
+    if (!rootSession && !activateRootSession(ctx)) {
+      return;
+    }
+    clearCompaction();
+    compactionActive = true;
+    publishState();
+  });
+
+  pi.on("auto_compaction_end", (_event, ctx) => {
+    if (compactionActive) {
+      settleCompaction(ctx);
+    }
+  });
+
   pi.on("session_shutdown", () => {
     if (rootSession) {
       clearPendingTimers();
+      clearCompaction();
     }
   });
 }

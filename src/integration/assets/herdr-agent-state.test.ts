@@ -320,6 +320,67 @@ test("Pi reports idle only after the agent settles", async () => {
   expect(requestStates(requests)).toEqual(["idle", "working", "idle"]);
 });
 
+test("Pi reports working while it compacts or summarizes a branch outside a run", async () => {
+  const requests = await startRecordingServer("pi-maintenance");
+  const { handlers, pi } = createExtensionHarness();
+  const { default: install } = await importFresh("./pi/herdr-agent-state.ts");
+  install(pi);
+
+  let idle = true;
+  const context = piContext(() => idle);
+  await handlers.get("session_start")?.({ reason: "startup" }, context);
+  await waitFor(() => requestStates(requests).length === 1);
+
+  idle = false;
+  handlers.get("session_before_compact")?.({ reason: "manual" }, context);
+  await waitFor(() => requestStates(requests).length === 2);
+  // No end event follows: a cancelled or failed pass only shows in isIdle().
+  idle = true;
+  await waitFor(() => requestStates(requests).length === 3);
+  expect(requestStates(requests)).toEqual(["idle", "working", "idle"]);
+
+  idle = false;
+  const tree = (userWantsSummary: boolean) => ({
+    preparation: { userWantsSummary, entriesToSummarize: [{}] },
+  });
+  handlers.get("session_before_tree")?.(tree(false), context);
+  await Bun.sleep(25);
+  expect(requestStates(requests)).toHaveLength(3);
+
+  handlers.get("session_before_tree")?.(tree(true), context);
+  await waitFor(() => requestStates(requests).length === 4);
+  idle = true;
+  await waitFor(() => requestStates(requests).length === 5);
+  expect(requestStates(requests).slice(3)).toEqual(["working", "idle"]);
+});
+
+test("Pi stays working from a compaction before the prompt until the run settles", async () => {
+  const requests = await startRecordingServer("pi-preflight");
+  const { handlers, pi } = createExtensionHarness();
+  const { default: install } = await importFresh("./pi/herdr-agent-state.ts");
+  install(pi);
+
+  let idle = true;
+  const context = piContext(() => idle);
+  await handlers.get("session_start")?.({ reason: "startup" }, context);
+  await waitFor(() => requestStates(requests).length === 1);
+
+  idle = false;
+  handlers.get("session_before_compact")?.({ reason: "threshold" }, context);
+  await waitFor(() => requestStates(requests).length === 2);
+  await Bun.sleep(300);
+  handlers.get("agent_start")?.({}, context);
+  // A session replacement invalidates the context; a poll left behind would throw here.
+  handlers.get("session_shutdown")?.({ reason: "new" }, context);
+  await Bun.sleep(300);
+  expect(requestStates(requests)).toEqual(["idle", "working"]);
+
+  idle = true;
+  handlers.get("agent_settled")?.({}, context);
+  await waitFor(() => requestStates(requests).length === 3);
+  expect(requestStates(requests)).toEqual(["idle", "working", "idle"]);
+});
+
 test("Pi ignores RPC sessions even when UI APIs are available", async () => {
   const requests = await startRecordingServer("pi-rpc");
   const { handlers, pi } = createExtensionHarness();
@@ -585,6 +646,48 @@ test("Oh My Pi keeps working when a turn ends with a scheduled continuation", as
   handlers.get("agent_end")?.({ messages: [] }, context);
   await waitFor(() => requestStates(requests).length === 3);
   expect(requestStates(requests)).toEqual(["idle", "working", "idle"]);
+});
+
+test("Oh My Pi reports working through automatic compaction outside a run", async () => {
+  const requests = await startRecordingServer("omp-compaction");
+  process.env.HERDR_OMP_IDLE_DEBOUNCE_MS = "20";
+  const { handlers, pi } = createExtensionHarness();
+  const { default: install } = await importFresh("./omp/herdr-agent-state.ts");
+  install(pi);
+
+  let idle = true;
+  const context = piContext(() => idle);
+  handlers.get("session_start")?.({ reason: "startup" }, context);
+  await waitFor(() => requestStates(requests).length === 1);
+
+  // Idle compaction whose first method fails and hands over to the next one.
+  handlers.get("auto_compaction_start")?.({ reason: "idle" }, context);
+  await waitFor(() => requestStates(requests).length === 2);
+  handlers.get("auto_compaction_end")?.({ aborted: false }, context);
+  handlers.get("auto_compaction_start")?.({ reason: "idle" }, context);
+  await Bun.sleep(60);
+  expect(requestStates(requests)).toEqual(["idle", "working"]);
+  handlers.get("auto_compaction_end")?.({ aborted: false }, context);
+  await waitFor(() => requestStates(requests).length === 3);
+  expect(requestStates(requests)).toEqual(["idle", "working", "idle"]);
+
+  // Compaction before a prompt: the prompt is still being prepared when it ends.
+  idle = false;
+  handlers.get("auto_compaction_start")?.({ reason: "threshold" }, context);
+  await waitFor(() => requestStates(requests).length === 4);
+  handlers.get("auto_compaction_end")?.({ aborted: false }, context);
+  await Bun.sleep(80);
+  handlers.get("agent_start")?.({}, context);
+  await Bun.sleep(60);
+  expect(requestStates(requests).slice(3)).toEqual(["working"]);
+
+  idle = true;
+  handlers.get("agent_end")?.({ messages: [] }, context);
+  await waitFor(() => requestStates(requests).length === 5);
+  expect(requestStates(requests).slice(3)).toEqual(["working", "idle"]);
+
+  // A handler would turn off OMP's background compaction.
+  expect(handlers.has("session_before_compact")).toBe(false);
 });
 
 test("Pi retries working state after an unanswered socket attempt", async () => {
